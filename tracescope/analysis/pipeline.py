@@ -368,7 +368,13 @@ class AnalysisPipeline:
             embeddings = stored
         else:
             texts = session.texts
-            embeddings = self._embedding_provider.embed_batch(texts)
+            from tracescope.providers.explicit import ExplicitContextEmbedding
+            if isinstance(self._embedding_provider, ExplicitContextEmbedding):
+                # Optional explicit preprocessing (off by default): each entry
+                # is restated with the preceding step of its own path as context.
+                embeddings = self._embedding_provider.embed_session(session)
+            else:
+                embeddings = self._embedding_provider.embed_batch(texts)
             # Store for future use
             self._vector_store.store_embeddings(
                 session.session_id,

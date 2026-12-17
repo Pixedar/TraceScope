@@ -45,6 +45,17 @@ class TraceQuery:
         self._emb = embedding_provider
         self._explainer = explainer
 
+        # Query texts must be embedded like the analyzed texts (same model,
+        # same optional preprocessing), or their positions are not comparable.
+        try:
+            if embedding_provider.model_name() != result.embedding_model:
+                logger.warning(
+                    "TraceQuery: provider %r differs from the result's embedding "
+                    "model %r; query points may not be comparable",
+                    embedding_provider.model_name(), result.embedding_model)
+        except Exception:
+            pass
+
         # Pre-compute lookup data
         self._lookup = self._build_lookup()
 

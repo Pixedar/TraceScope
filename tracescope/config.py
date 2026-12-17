@@ -95,6 +95,12 @@ class TraceScopeConfig:
               `deterministic=False` (in that case every stage picks its
               own random seed). The seed is part of the full-result cache
               fingerprint, so changing it triggers a fresh pipeline run.
+        embedding_preprocessing: "none" (default): texts are embedded as they
+              are. "explicit" (optional): an LLM (llm_model) restates each text
+              so references, negations and roles are explicit, and the original
+              text plus that restatement is embedded. The setting is part of the
+              embedding model name, so caches and query points stay consistent.
+              See tracescope/providers/explicit.py.
     """
 
     openai_api_key: Optional[str] = None
@@ -114,6 +120,7 @@ class TraceScopeConfig:
     rbf_smoothing: float = 0.1
     deterministic: bool = True
     seed: int = 42
+    embedding_preprocessing: str = "none"
 
     def __post_init__(self):
         # Load .env before checking env vars
@@ -133,9 +140,24 @@ class TraceScopeConfig:
         if self.embedding_provider_type == "openai":
             if not self.openai_api_key:
                 raise ValueError("openai_api_key required for OpenAI embeddings")
-            return OpenAIEmbedding(api_key=self.openai_api_key, model=self.embedding_model)
+            return self._with_preprocessing(
+                OpenAIEmbedding(api_key=self.openai_api_key, model=self.embedding_model))
         else:
             raise ValueError(f"Unknown embedding provider: {self.embedding_provider_type}")
+
+    def _with_preprocessing(self, provider):
+        """Wrap the provider for the optional explicit preprocessing (off by default)."""
+        mode = (self.embedding_preprocessing or "none").lower()
+        if mode in ("none", "raw"):
+            return provider
+        if mode != "explicit":
+            raise ValueError(f"Unknown embedding_preprocessing: {self.embedding_preprocessing}")
+        from tracescope.providers.explicit import ExplicitContextEmbedding
+        from tracescope.storage.cache import LLMResponseCache
+        return ExplicitContextEmbedding(
+            provider, self.create_llm_provider(),
+            cache=LLMResponseCache(self.cache_db_path, self.cache_enabled),
+        )
 
     def create_llm_provider(self, model_override: Optional[str] = None):
         """Factory: create an LLMProvider based on config.

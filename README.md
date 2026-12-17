@@ -622,6 +622,57 @@ The `analyze()` method runs these steps:
 7. **Train flow model** — MDN (mixture density network) or RBF (radial basis function) learns velocity field from the trajectory
 8. **Build velocity grid** — configurable grid (default 40³) of pre-computed velocities for fast trilinear interpolation
 
+## Representation checks (optional)
+
+TraceScope learns its flow in a 3D projection of text embeddings, so meaning can be blurred twice before any flow is fitted: by the embedding model and by the projection. Recent work points at both: pooling a text into one vector can wash out distinctions ([Gao et al., 2026](https://arxiv.org/abs/2603.21437)), embeddings follow surface wording more than implicit meaning ([Sun et al., ICML 2026](https://proceedings.mlr.press/v306/sun26bb.html)), and which points are related agrees across models better than exact distances do ([You et al., 2026](https://arxiv.org/abs/2609.27252)). Two optional tools measure these effects; neither changes the default pipeline.
+
+<details>
+<summary><b>Neighborhood preservation of the 3D view</b></summary>
+
+For each point: the share of its k nearest neighbors in the embedding space (cosine) that are still among its k nearest neighbors in 3D.
+
+```python
+from tracescope.analysis.fidelity import neighborhood_preservation
+
+report = neighborhood_preservation(result.embeddings, result.projected_3d, k=10)
+report["score"], report["per_point"]   # overall score, one score per point
+```
+
+Measured on the saved results of the examples above (k = 10, `python examples/neighborhood_preservation.py cache/prm_demo_rbf ...`):
+
+| Example | Points | 3D view | PCA to 3D | Chance |
+|---|---:|---:|---:|---:|
+| PRM800K | 4,112 | 0.32 | 0.07 | 0.002 |
+| Recent AI papers | 400 | 0.35 | 0.19 | 0.03 |
+| News headlines | 348 | 0.41 | 0.23 | 0.03 |
+| SWE-agent | 668 | 0.76 | 0.49 | 0.02 |
+
+The 3D views keep far more neighborhoods than a linear projection, but in three of the four examples most of a point's ten nearest neighbors lie elsewhere in 3D: read fine local structure with care, and use `per_point` to see where the view is least faithful. The score says nothing about whether the embeddings capture meaning in the first place.
+
+</details>
+
+<details>
+<summary><b>Explicit preprocessing before embedding (off by default)</b></summary>
+
+```python
+config = TraceScopeConfig(embedding_preprocessing="explicit")
+```
+
+The LLM (`llm_model`) restates each text so that references (resolved only from the preceding step of the same path), negations, roles and changes of mind are explicit, and the original text followed by that restatement is embedded. The session's texts are not changed. The setting is part of the embedding model name, so stored embeddings and cached results stay separate (give the run its own `cache_path` to keep both), and `TraceQuery` with `pipeline.embedding_provider` restates query texts the same way, without context. A text whose restatement fails is embedded as it is.
+
+`examples/explicit_preprocessing_benchmark.py` compares four modes on 16 controlled sentence pairs of each kind. AUC is the probability that a paraphrase pair is more similar than a contrast pair (1.0 = always, 0.5 = no separation). Measured with `text-embedding-3-large` and `gpt-5.4-mini` restatements:
+
+| Mode | Paraphrase similarity | AUC negation | AUC role reversal | AUC context | AUC all (95% CI) |
+|---|---:|---:|---:|---:|---:|
+| raw (default) | 0.84 | 0.90 | 0.10 | 0.00 | 0.33 (0.21–0.46) |
+| preceding step + text, no LLM | 0.84 | 0.90 | 0.10 | 1.00 | 0.67 (0.54–0.79) |
+| explicit: text + restatement | 0.86 | 0.79 | 0.10 | 0.98 | 0.62 (0.49–0.75) |
+| restatement only | 0.87 | 0.91 | 0.36 | 1.00 | 0.76 (0.63–0.87) |
+
+No mode lowered paraphrase similarity. The explicit mode's gain comes from context-dependent statements (the same sentence after different preceding steps, which raw embeddings cannot tell apart); prefixing the preceding step does as well without an LLM, though it copies that step into every point. It did not help with negations (slightly worse) or role reversals (unchanged). The restatement alone (`ExplicitContextEmbedding(..., include_original=False)`) separated best, yet still ranked most role reversals above paraphrases, drops the original wording, and once resolved an ambiguous "he" to "the defendant", which the context did not establish. With `text-embedding-3-small` the pattern was the same (AUC all: 0.21 raw, 0.54 explicit, 0.68 restatement only). Sixteen pairs per kind is a small test, and raw embedding stays the default.
+
+</details>
+
 ## Relation to recurrent and continuous-thought model research
 
 Recent work argues that feedforward transformers can struggle with dynamic state tracking because evolving state representations may be pushed deeper through the layer stack, making them hard to reuse at later steps. TraceScope does not modify transformer internals; instead, it provides an external semantic-state lens for observing similar phenomena in model outputs, conversations, and agent traces.
